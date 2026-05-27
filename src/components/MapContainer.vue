@@ -9,7 +9,11 @@ import gsap from 'gsap';
 import 'cesium/Build/Cesium/Widgets/widgets.css'; 
 import { useSimulationStore } from '../store/simulation';
 
-let globalDataSource = null; // 【新增】：隔离 Vue Proxy 与 Cesium
+// 【核心修复】：干干净净的 import，绝对不能带有任何 + 或 - 符号
+import carbonData from '../assets/carbon_data_for_frontend.json';
+
+let globalDataSource = null;
+// ... 下面是原有的代码 (getVisualHeight 等)
 
 // 核心非线性缩放函数：混合动力终极版 (保留了你的心血)
 const getVisualHeight = (rawHeight) => {
@@ -75,28 +79,65 @@ onMounted(async () => {
     const dataSource = await Cesium.GeoJsonDataSource.load('/block_final_pure.geojson', {
       clampToGround: true 
     });
-    globalDataSource = dataSource; // 【新增】：将其存入非响应式变量
     viewer.dataSources.add(dataSource);
+    globalDataSource = dataSource;
 
+    // === 【步骤 1：建立哈希表】 ===
+    const carbonMap = new Map();
+    carbonData.forEach(item => {
+      carbonMap.set(String(item.UID), item.adjusted_carbon_emission);
+    });
+
+    // === 【步骤 2：摸底统计，生成局部自适应尺子】 ===
     const entities = dataSource.entities.values;
+    const localValues = []; 
+
     for (let i = 0; i < entities.length; i++) {
       const entity = entities[i];
-      const rawHeight = entity.properties.HEIGHT_mean ? entity.properties.HEIGHT_mean.getValue() : 10;
-      const realHeight = Number(rawHeight); 
-      entity.polygon.extrudedHeight = getVisualHeight(realHeight); 
-      
-      // === 修改点1：整体科幻风着色，挑出重点建筑发红光 ===
-      if (realHeight > 60 && i % 8 === 0) { // 简单筛选一些高楼作为“重点建筑”
-        entity.polygon.material = Cesium.Color.fromCssColorString('#ff0033').withAlpha(0.7); 
-      } else {
-        entity.polygon.material = Cesium.Color.fromCssColorString('#00f3ff').withAlpha(0.3); // 科技蓝半透明
+      if (!entity.polygon) continue;
+
+      const valFid = entity.properties.fid ? String(entity.properties.fid.getValue()) : null;
+      const valShenya = entity.properties.FID_shenya ? String(entity.properties.FID_shenya.getValue()) : null;
+
+      let carbonValue = carbonMap.get(valShenya) ?? carbonMap.get(valFid);
+      if (carbonValue === undefined && valFid !== null) {
+        carbonValue = carbonMap.get(String(Number(valFid) - 1));
       }
-      
-      entity.polygon.outline = true;
-      entity.polygon.outlineColor = Cesium.Color.fromCssColorString('#00f3ff').withAlpha(0.8);
-      // 保存它原本的颜色，以便取消选中时恢复
-      entity.originalMaterial = entity.polygon.material; 
+
+      if (carbonValue !== undefined) {
+        entity._carbonValue = carbonValue;
+        localValues.push(carbonValue);
+      }
     }
+
+    localValues.sort((a, b) => a - b);
+    const getQuantile = (q) => localValues[Math.floor(localValues.length * q)] || 0;
+    const q25 = getQuantile(0.25);
+    const q50 = getQuantile(0.50);
+    const q75 = getQuantile(0.75);
+
+    // === 【步骤 3：正式渲染】 ===
+    for (let i = 0; i < entities.length; i++) {
+      const entity = entities[i];
+      if (!entity.polygon) continue;
+
+      // 赋予高度
+      const rawHeight = entity.properties.HEIGHT_mean ? entity.properties.HEIGHT_mean.getValue() : 10;
+      entity.polygon.extrudedHeight = getVisualHeight(Number(rawHeight));
+
+      // 颜色逻辑
+      const cv = entity._carbonValue;
+      if (cv !== undefined) {
+        if (cv >= q75) entity.polygon.material = Cesium.Color.fromCssColorString('#ff4d4f').withAlpha(0.85);
+        else if (cv >= q50) entity.polygon.material = Cesium.Color.fromCssColorString('#ff9800').withAlpha(0.8);
+        else if (cv >= q25) entity.polygon.material = Cesium.Color.fromCssColorString('#ffeb3b').withAlpha(0.75);
+        else entity.polygon.material = Cesium.Color.fromCssColorString('#00fa9a').withAlpha(0.7);
+      } else {
+        entity.polygon.material = Cesium.Color.fromCssColorString('#00f3ff').withAlpha(0.3);
+      }
+      entity.originalMaterial = entity.polygon.material;
+    }
+
     viewer.zoomTo(dataSource);
 
     // === 修改点2：加入鼠标左键拾取逻辑 ===
