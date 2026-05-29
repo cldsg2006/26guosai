@@ -12,13 +12,8 @@
 
       <main class="dashboard-main">
         <aside class="side-panel">
-          <div class="tech-box">
-            <div class="box-title">环境参数控制</div>
-            <div class="box-content column-layout">
-              <span class="label">日照模拟时间 (冬至日)</span>
-              <el-slider v-model="time" :min="8" :max="17" :step="0.5" />
-            </div>
-          </div>
+          <ControlPanel />
+
           <div class="tech-box">
             <div class="box-title">建筑形态模拟</div>
             
@@ -76,17 +71,17 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+// === 修复缺失：正式引入 ControlPanel 图层面板 ===
 import MapContainer from './components/MapContainer.vue'
 import RadarChart from './components/RadarChart.vue'
+import ControlPanel from './components/ControlPanel.vue' 
 import { useSimulationStore } from './store/simulation'
 
 const store = useSimulationStore()
-const time = ref(14)
 </script>
 
 <style>
-/* 这里完美保留了你所有的样式，一点没删 */
+/* 这里完美保留了你所有的全局样式，仅缩小了布局间距 */
 :root {
   --theme-cyan: #00f3ff;
   --theme-blue: #0b5fb5;
@@ -108,7 +103,7 @@ body, html {
 .ui-layer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 10; display: flex; flex-direction: column; pointer-events: none; }
 
 .dashboard-header {
-  height: 85px;
+  height: 75px; /* 【瘦身】原为 85px，给下方留出更多空间 */
   text-align: center;
   background: linear-gradient(to bottom, rgba(2, 11, 26, 0.9) 0%, rgba(2, 11, 26, 0) 100%);
   pointer-events: auto; 
@@ -116,16 +111,19 @@ body, html {
 
 .glow-title {
   color: #ffffff;
-  font-size: 32px; 
+  font-size: 30px; /* 稍微缩小标题 */
   font-weight: 600;
   letter-spacing: 6px; 
   text-shadow: 0 0 10px var(--theme-cyan), 0 0 20px var(--theme-blue);
   margin: 0;
-  padding-top: 18px;
+  padding-top: 15px;
 }
 
-.dashboard-main { flex: 1; display: flex; justify-content: space-between; padding: 25px 30px; pointer-events: none; }
-.side-panel { width: 360px; display: flex; flex-direction: column; gap: 25px; pointer-events: auto; }
+/* 【瘦身】减小了 padding（顶部留白从 25px 压缩到 15px） */
+.dashboard-main { flex: 1; display: flex; justify-content: space-between; padding: 15px 30px; pointer-events: none; }
+
+/* 【瘦身】组件之间的间距 gap 从 25px 压缩到 15px */
+.side-panel { width: 360px; display: flex; flex-direction: column; gap: 15px; pointer-events: auto; }
 
 .tech-box {
   background: var(--bg-glass);
@@ -133,7 +131,7 @@ body, html {
   -webkit-backdrop-filter: blur(12px);
   border: 1px solid rgba(0, 243, 255, 0.2);
   border-top: 3px solid var(--theme-cyan); 
-  padding: 20px;
+  padding: 15px; /* 【瘦身】内边距从 20px 压缩到 15px */
   border-radius: 4px; 
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5), inset 0 0 20px rgba(0, 243, 255, 0.03);
   transition: transform 0.3s ease, border-color 0.3s ease;
@@ -143,16 +141,16 @@ body, html {
 
 .box-title {
   color: #ffffff;
-  font-size: 16px;
+  font-size: 15px;
   font-weight: bold;
   letter-spacing: 2px;
   border-left: 4px solid var(--theme-cyan);
-  padding-left: 12px;
-  margin-bottom: 20px;
+  padding-left: 10px;
+  margin-bottom: 12px; /* 【瘦身】原为 20px */
   text-shadow: 0 0 8px rgba(0, 243, 255, 0.4);
 }
 
-.label { color: #a0cfff; font-size: 14px; margin-bottom: 10px; display: inline-block; }
+.label { color: #a0cfff; font-size: 13px; margin-bottom: 6px; display: inline-block; }
 
 :deep(.el-slider__bar) { background-color: var(--theme-cyan) !important; }
 :deep(.el-slider__button) { border: 2px solid var(--theme-cyan) !important; box-shadow: 0 0 10px var(--theme-cyan); }

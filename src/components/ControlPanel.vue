@@ -1,63 +1,156 @@
 <template>
-  <el-card class="glass-panel" shadow="always">
-    <h3 class="panel-title">环境模拟控制台</h3>
+  <div class="arcgis-panel">
+    <div class="panel-header">
+      <span class="icon-pulse"></span>
+      <h3 class="panel-title">环境推演控制台</h3>
+    </div>
     
-    <div class="control-item">
-      <span>光照时间调节 (时)</span>
-      <el-slider v-model="time" :min="0" :max="24" :step="1" show-stops />
+    <div class="layer-selector">
+      <span class="section-label">GNN 空间数据图层 (Layers)</span>
+      <div class="toggle-group">
+        <label 
+          v-for="layer in layers" 
+          :key="layer.id" 
+          class="cyber-radio"
+          :class="{ active: store.currentLayer === layer.id }"
+        >
+          <input 
+            type="radio" 
+            :value="layer.id" 
+            v-model="store.currentLayer" 
+          />
+          <span class="radio-text">{{ layer.name }}</span>
+          <div class="neon-border"></div>
+        </label>
+      </div>
     </div>
-
-<div class="control-item">
-      <span>拟建建筑高度 (米)</span>
-      <el-slider v-model="store.targetBuildingHeight" :min="10" :max="200" @input="onHeightChange" />
-    </div>
-
-    <div class="btn-group">
-      <el-button type="primary" class="action-btn">添加三维建筑</el-button>
-      <el-button type="danger" plain class="action-btn">移除建筑</el-button>
-    </div>
-  </el-card>
+  </div>
 </template>
 
 <script setup>
-import { ref } from 'vue'
 import { useSimulationStore } from '../store/simulation'
 
 const store = useSimulationStore()
-const time = ref(14) 
 
-const onHeightChange = () => {
-  store.updateMockData()
-}
+// 类似 ArcGIS 的图层目录，首项加入了“全不选”的兜底状态
+const layers = [
+  { id: 'default', name: '🚫 关闭图层 (默认白模)' },
+  { id: 'overall', name: '🌐 1. 综合环境评分' },
+  { id: 'carbon', name: '🏭 2. 碳排放热力图' },
+  { id: 'pm25', name: '🌫️ 3. PM2.5 分布图' },
+  { id: 'temperature', name: '🌡️ 4. 城市温度场' },
+  { id: 'wind', name: '🎐 5. 风向流线场' }
+]
 </script>
 
 <style scoped>
-/* 玻璃拟态效果（高端科技感） */
-.glass-panel {
-  background: rgba(255, 255, 255, 0.85);
-  backdrop-filter: blur(10px);
-  border-radius: 12px;
-  border: 1px solid rgba(255, 255, 255, 0.3);
+/* =========================================
+   纯原生手写：深色赛博朋克 ArcGIS 风格图层面板 
+   ========================================= */
+.arcgis-panel {
+  position: relative; 
+  width: 100%;
+  box-sizing: border-box;
+  background: rgba(6, 18, 38, 0.65); 
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(0, 243, 255, 0.2);
+  border-top: 3px solid #00f3ff; 
+  border-radius: 4px;
+  padding: 15px 20px; /* 【瘦身】原为 20px */
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5), inset 0 0 20px rgba(0, 243, 255, 0.03);
+  z-index: 100;
+  transition: transform 0.3s ease, border-color 0.3s ease;
 }
-.panel-title {
-  margin-top: 0;
-  color: #303133;
-  border-bottom: 2px solid #409EFF;
-  padding-bottom: 10px;
+.arcgis-panel:hover {
+  border-color: rgba(0, 243, 255, 0.6);
 }
-.control-item {
-  margin-bottom: 20px;
-  font-size: 14px;
-  color: #606266;
-  font-weight: bold;
-}
-.btn-group {
+
+.panel-header {
   display: flex;
-  justify-content: space-between;
-  margin-top: 30px;
+  align-items: center;
+  border-bottom: 1px solid rgba(0, 243, 255, 0.3);
+  padding-bottom: 8px; /* 【瘦身】原为 12px */
+  margin-bottom: 12px; /* 【瘦身】原为 20px */
 }
-.action-btn {
-  flex: 1;
-  margin: 0 5px;
+
+.icon-pulse {
+  width: 8px; height: 8px;
+  background: #00f3ff;
+  border-radius: 50%;
+  margin-right: 12px;
+  box-shadow: 0 0 10px #00f3ff;
+  animation: pulse 2s infinite;
+}
+
+.panel-title {
+  margin: 0;
+  color: #e0ffff;
+  font-size: 15px; /* 稍微缩小1px */
+  letter-spacing: 1px;
+  font-weight: 500;
+}
+
+.section-label {
+  font-size: 13px;
+  color: #8ab4f8;
+  font-weight: bold;
+  display: block;
+  margin-bottom: 8px; /* 【瘦身】原为 12px */
+}
+
+.toggle-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px; /* 【瘦身：极其关键】原为 12px，大大节省选项间的垂直空间 */
+}
+
+/* 核心：科幻风单选切换按钮 */
+.cyber-radio {
+  position: relative;
+  display: block;
+  padding: 8px 14px; /* 【瘦身：极其关键】原为 12px 16px，让选项变得扁平紧凑 */
+  cursor: pointer;
+  color: #a0c3ff;
+  font-size: 13px; /* 稍微缩小字体 */
+  background: rgba(0, 243, 255, 0.02);
+  border-radius: 6px;
+  transition: all 0.3s ease;
+}
+
+.cyber-radio input {
+  display: none;
+}
+
+.neon-border {
+  position: absolute;
+  top: 0; left: 0;
+  width: 100%; height: 100%;
+  border: 1px solid rgba(0, 243, 255, 0.15);
+  border-radius: 6px;
+  pointer-events: none;
+  box-sizing: border-box;
+  transition: all 0.3s ease;
+}
+
+.cyber-radio:hover .neon-border {
+  border-color: rgba(0, 243, 255, 0.5);
+}
+
+.cyber-radio.active {
+  color: #ffffff;
+  text-shadow: 0 0 8px rgba(0, 243, 255, 0.8);
+  background: rgba(0, 243, 255, 0.15);
+}
+
+.cyber-radio.active .neon-border {
+  border-color: #00f3ff;
+  box-shadow: inset 0 0 10px rgba(0, 243, 255, 0.2);
+}
+
+@keyframes pulse {
+  0% { box-shadow: 0 0 0 0 rgba(0, 243, 255, 0.6); }
+  70% { box-shadow: 0 0 0 8px rgba(0, 243, 255, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(0, 243, 255, 0); }
 }
 </style>
