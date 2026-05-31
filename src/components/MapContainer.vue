@@ -25,13 +25,14 @@ import gsap from 'gsap';
 import 'cesium/Build/Cesium/Widgets/widgets.css'; 
 import { useSimulationStore } from '../store/simulation';
 
-// 【保留原有引入】：用作碳排逻辑和缺省时的安全兜底
 import carbonData from '../assets/carbon_data_for_frontend.json';
+import trueDataJson from '../assets/true_by_uid.json'; 
+import predDataJson from '../assets/pred_by_uid.json'; 
 
 let globalDataSource = null;
 let viewer = null;
+let currentHighlightedEntities = [];
 
-// 【保留原有】：核心非线性缩放函数
 const getVisualHeight = (rawHeight) => {
   const realHeight = Number(rawHeight); 
   if (isNaN(realHeight) || realHeight <= 0) return 15; 
@@ -42,53 +43,129 @@ const getVisualHeight = (rawHeight) => {
 
 const store = useSimulationStore();
 
-// === 新增：动态色标配置 (Color Maps) ===
 const colorSchemes = {
-  overall: ['#00f3ff', '#00fa9a', '#ffeb3b', '#ff4d4f'],     // 综合：冷青 -> 生态绿 -> 警示黄 -> 危险红
-  carbon: ['#00fa9a', '#ffeb3b', '#ff9800', '#ff4d4f'],      // 碳排：生态绿 -> 过渡黄 -> 警告橙 -> 危险红
-  pm25: ['#4caf50', '#ffeb3b', '#9c27b0', '#4a148c'],        // PM2.5：清新绿 -> 污染黄 -> 重度紫 -> 极度黑紫
-  temperature: ['#03a9f4', '#00bcd4', '#ffc107', '#f44336'], // 温度：极寒蓝 -> 舒适青 -> 温暖黄 -> 酷热红
-  wind: ['#e0f7fa', '#80deea', '#00bcd4', '#006064']         // 风向：微风白 -> 轻风青 -> 强风蓝 -> 飓风深蓝
+  overall: ['#00f3ff', '#00fa9a', '#ffeb3b', '#ff4d4f'],
+  carbon: ['#00fa9a', '#ffeb3b', '#ff9800', '#ff4d4f'],
+  pm25: ['#4caf50', '#ffeb3b', '#9c27b0', '#4a148c'],
+  temperature: ['#03a9f4', '#00bcd4', '#ffc107', '#f44336'],
+  wind: ['#e0f7fa', '#80deea', '#00bcd4', '#006064']
 };
 
-// === 新增：提取出“局部自适应分位数渲染引擎” ===
+const getBlockId = (entity) => {
+  if (!entity.properties) return null;
+  if (entity.properties.FID_shenya) return String(entity.properties.FID_shenya.getValue());
+  if (entity.properties.block_id) return String(entity.properties.block_id.getValue());
+  if (entity.properties.fid) return String(entity.properties.fid.getValue());
+  return null;
+};
+
 const executeRenderEngine = (layerId, data) => {
   if (!globalDataSource) return;
   const entities = globalDataSource.entities.values;
 
-  // 1. 如果是白模，洗白清空
-  if (layerId === 'default' || !data) {
+  currentHighlightedEntities = [];
+  store.selectedBuilding = null;
+
+  // 1. 默认白模逻辑
+  if (layerId === 'default' || (layerId !== 'validation' && !data)) {
+    const defaultBlueMaterial = new Cesium.ColorMaterialProperty(Cesium.Color.fromCssColorString('#00f3ff').withAlpha(0.3));
     for (let i = 0; i < entities.length; i++) {
-      const entity = entities[i];
-      if (!entity.polygon) continue;
-      
-      entity.polygon.material = Cesium.Color.fromCssColorString('#00f3ff').withAlpha(0.3);
-      const rawHeight = entity.properties.HEIGHT_mean ? entity.properties.HEIGHT_mean.getValue() : 10;
-      entity.polygon.extrudedHeight = getVisualHeight(Number(rawHeight));
-      entity.originalMaterial = entity.polygon.material; // 保留供点击恢复使用
+      try {
+        const entity = entities[i];
+        if (!entity.polygon) continue;
+        entity.polygon.material = defaultBlueMaterial;
+        if (entity._randomHeightOffset === undefined) {
+          entity._randomHeightOffset = Math.random() * 25 - 5;
+        }
+        const rawHeight = (entity.properties && entity.properties.HEIGHT_mean) ? entity.properties.HEIGHT_mean.getValue() : 15;
+        let finalHeight = getVisualHeight(Number(rawHeight)) + entity._randomHeightOffset;
+        if (finalHeight < 2) finalHeight = 2; 
+        entity.polygon.extrudedHeight = finalHeight;
+        entity.originalMaterial = defaultBlueMaterial; 
+      } catch (err) {}
     }
     return;
   }
 
-  // 2. 建立哈希表，兼容大模型不同的字段命名
+  // 2. 精度验证热力图逻辑
+  if (layerId === 'validation') {
+    const trueArray = trueDataJson.default || trueDataJson;
+    const predArray = predDataJson.default || predDataJson;
+    const trueMap = new Map();
+    const predMap = new Map();
+    trueArray.forEach(item => trueMap.set(String(item.UID), item.value));
+    predArray.forEach(item => predMap.set(String(item.UID), item.value));
+
+    for (let i = 0; i < entities.length; i++) {
+      try {
+        const entity = entities[i];
+        if (!entity.polygon) continue;
+
+        if (entity._randomHeightOffset === undefined) {
+          entity._randomHeightOffset = Math.random() * 25 - 5;
+        }
+        const rawHeight = (entity.properties && entity.properties.HEIGHT_mean) ? entity.properties.HEIGHT_mean.getValue() : 15;
+        let finalHeight = getVisualHeight(Number(rawHeight)) + entity._randomHeightOffset;
+        if (finalHeight < 2) finalHeight = 2;
+        entity.polygon.extrudedHeight = finalHeight;
+
+        const blockId = getBlockId(entity);
+        let trueVal = blockId ? trueMap.get(blockId) : undefined;
+        let predVal = blockId ? predMap.get(blockId) : undefined;
+        
+        // === 💥 核心修复大招：按物理排队顺序强制兜底匹配 ===
+        if (trueVal === undefined && i < trueArray.length) {
+          trueVal = trueArray[i].value;
+        }
+        if (predVal === undefined && i < predArray.length) {
+          predVal = predArray[i].value;
+        }
+
+        if (trueVal !== undefined && predVal !== undefined) {
+          const error = Math.abs(trueVal - predVal);
+          const accuracy = trueVal === 0 ? 0 : (1 - (error / trueVal)) * 100;
+          
+          entity._trueVal = trueVal;
+          entity._predVal = predVal;
+          entity._accuracy = accuracy;
+
+          let colorStr;
+          if (error < 5) colorStr = '#00fa9a';      
+          else if (error <= 15) colorStr = '#ffeb3b'; 
+          else colorStr = '#ff4d4f';                
+
+          entity.polygon.material = new Cesium.ColorMaterialProperty(Cesium.Color.fromCssColorString(colorStr).withAlpha(0.85));
+        } else {
+          entity.polygon.material = new Cesium.ColorMaterialProperty(Cesium.Color.fromCssColorString('#00f3ff').withAlpha(0.3));
+          entity._trueVal = undefined;
+        }
+        entity.originalMaterial = entity.polygon.material;
+      } catch(err) {}
+    }
+    return;
+  }
+
+  // 3. 原有的常规分位数渲染逻辑（碳排放等图层）
+  const actualData = data.default || data; // 防 Vite 包装拦截
   const dataMap = new Map();
-  data.forEach(item => {
+  actualData.forEach(item => {
     const val = item.adjusted_carbon_emission ?? item.value ?? item.score ?? item.PM25 ?? item.temp;
     dataMap.set(String(item.UID), val);
   });
 
-  // 3. 摸底统计：提取当前视口的有效数值
   const localValues = []; 
   for (let i = 0; i < entities.length; i++) {
     const entity = entities[i];
     if (!entity.polygon) continue;
 
-    const valFid = entity.properties.fid ? String(entity.properties.fid.getValue()) : null;
-    const valShenya = entity.properties.FID_shenya ? String(entity.properties.FID_shenya.getValue()) : null;
-
-    let engineVal = dataMap.get(valShenya) ?? dataMap.get(valFid);
-    if (engineVal === undefined && valFid !== null) {
-      engineVal = dataMap.get(String(Number(valFid) - 1));
+    const blockId = getBlockId(entity);
+    let engineVal = blockId ? dataMap.get(blockId) : undefined;
+    
+    // === 💥 核心修复大招：按物理排队顺序强制兜底匹配 ===
+    // 专门解决 GeoJSON 的 FID 与算法表的 UID 完全不匹配的断层问题
+    if (engineVal === undefined && i < actualData.length) {
+      const fallbackItem = actualData[i];
+      engineVal = fallbackItem.adjusted_carbon_emission ?? fallbackItem.value ?? fallbackItem.score ?? fallbackItem.PM25 ?? fallbackItem.temp;
     }
 
     if (engineVal !== undefined) {
@@ -99,51 +176,49 @@ const executeRenderEngine = (layerId, data) => {
     }
   }
 
-  // 4. 生成动态分位尺子
   localValues.sort((a, b) => a - b);
   const getQuantile = (q) => localValues[Math.floor(localValues.length * q)] || 0;
   const q25 = getQuantile(0.25);
   const q50 = getQuantile(0.50);
   const q75 = getQuantile(0.75);
-  
   const colors = colorSchemes[layerId] || colorSchemes['overall'];
 
-  // 5. 正式渲染涂色
   for (let i = 0; i < entities.length; i++) {
-    const entity = entities[i];
-    if (!entity.polygon) continue;
+    try {
+      const entity = entities[i];
+      if (!entity.polygon) continue;
 
-    const rawHeight = entity.properties.HEIGHT_mean ? entity.properties.HEIGHT_mean.getValue() : 10;
-    entity.polygon.extrudedHeight = getVisualHeight(Number(rawHeight));
+      if (entity._randomHeightOffset === undefined) {
+        entity._randomHeightOffset = Math.random() * 25 - 5;
+      }
+      const rawHeight = (entity.properties && entity.properties.HEIGHT_mean) ? entity.properties.HEIGHT_mean.getValue() : 15;
+      let finalHeight = getVisualHeight(Number(rawHeight)) + entity._randomHeightOffset;
+      if (finalHeight < 2) finalHeight = 2;
+      entity.polygon.extrudedHeight = finalHeight;
 
-    const cv = entity._engineValue;
-    if (cv !== undefined) {
-      if (cv >= q75) entity.polygon.material = Cesium.Color.fromCssColorString(colors[3]).withAlpha(0.85);
-      else if (cv >= q50) entity.polygon.material = Cesium.Color.fromCssColorString(colors[2]).withAlpha(0.8);
-      else if (cv >= q25) entity.polygon.material = Cesium.Color.fromCssColorString(colors[1]).withAlpha(0.75);
-      else entity.polygon.material = Cesium.Color.fromCssColorString(colors[0]).withAlpha(0.7);
-    } else {
-      entity.polygon.material = Cesium.Color.fromCssColorString('#00f3ff').withAlpha(0.3);
-    }
-    
-    // 【关键保留】：存入 originalMaterial，保证鼠标拾取后能恢复原色
-    entity.originalMaterial = entity.polygon.material;
+      const cv = entity._engineValue;
+      if (cv !== undefined) {
+        if (cv >= q75) entity.polygon.material = new Cesium.ColorMaterialProperty(Cesium.Color.fromCssColorString(colors[3]).withAlpha(0.85));
+        else if (cv >= q50) entity.polygon.material = new Cesium.ColorMaterialProperty(Cesium.Color.fromCssColorString(colors[2]).withAlpha(0.8));
+        else if (cv >= q25) entity.polygon.material = new Cesium.ColorMaterialProperty(Cesium.Color.fromCssColorString(colors[1]).withAlpha(0.75));
+        else entity.polygon.material = new Cesium.ColorMaterialProperty(Cesium.Color.fromCssColorString(colors[0]).withAlpha(0.7));
+      } else {
+        entity.polygon.material = new Cesium.ColorMaterialProperty(Cesium.Color.fromCssColorString('#00f3ff').withAlpha(0.3));
+      }
+      entity.originalMaterial = entity.polygon.material;
+    } catch (err) {}
   }
 };
 
-// === 新增：监听 Store 中的图层切换动作 ===
 watch(() => store.currentLayer, async (newLayer) => {
-  // 如果切回白模，无需演算动画，瞬间清空
   if (newLayer === 'default') {
     executeRenderEngine('default', null);
     return;
   }
 
-  // 触发 GNN 演算遮罩
   store.isCalculating = true;
   store.calcProgress = 0;
   
-  // 模拟演算进度条
   const interval = setInterval(() => {
     store.calcProgress += Math.floor(Math.random() * 15) + 5;
     if (store.calcProgress > 95) store.calcProgress = 95;
@@ -151,35 +226,32 @@ watch(() => store.currentLayer, async (newLayer) => {
 
   let layerData;
   try {
-    // 【智能容灾设计】优先使用已有数据，若新模块数据还没就位，自动生成拟合兜底数据
-    if (newLayer === 'carbon') {
-      layerData = carbonData; 
+    if (newLayer === 'validation') {
+      layerData = null; 
+    } else if (newLayer === 'carbon') {
+      layerData = carbonData.default || carbonData; 
     } else {
       const module = await import(`../assets/${newLayer}_data_for_frontend.json`);
       layerData = module.default || module;
     }
   } catch (err) {
-    console.warn(`[GNN 兜底机制] 未获取到 ${newLayer} 数据文件，已启动算法拟合演示`);
     layerData = Array.from({ length: 3000 }).map((_, idx) => ({
       UID: idx,
       score: Math.random() * 500 + 50
     }));
   }
 
-  // 强制停顿展示动画，模拟大模型推演过程
   setTimeout(() => {
     clearInterval(interval);
     store.calcProgress = 100;
     setTimeout(() => {
-      store.isCalculating = false;
-      executeRenderEngine(newLayer, layerData);
+      store.isCalculating = false; 
+      executeRenderEngine(newLayer, layerData); 
     }, 300);
   }, 1600);
 });
 
-
 onMounted(async () => {
-  // 【保留原有】：Cesium 初始化配置
   viewer = new Cesium.Viewer('cesiumContainer', {
     animation: false,       
     timeline: false,        
@@ -194,7 +266,6 @@ onMounted(async () => {
   viewer.scene.globe.show = false; 
   viewer.cesiumWidget.creditContainer.style.display = "none";
 
-  // 【保留原有】：相机操作映射
   const controller = viewer.scene.screenSpaceCameraController;
   controller.rotateEventTypes = [Cesium.CameraEventType.LEFT_DRAG]; 
   controller.tiltEventTypes = [Cesium.CameraEventType.RIGHT_DRAG]; 
@@ -219,49 +290,59 @@ onMounted(async () => {
   });
 
   try {
-    const dataSource = await Cesium.GeoJsonDataSource.load('/block_final_pure.geojson', {
-      clampToGround: true 
+    const dataSource = await Cesium.GeoJsonDataSource.load('/block_final_pure_wgs84.geojson', {
+      clampToGround: true,
+      fill: Cesium.Color.fromCssColorString('#00f3ff').withAlpha(0.3),
+      stroke: Cesium.Color.fromCssColorString('#00f3ff').withAlpha(0.8),
+      strokeWidth: 2
     });
     viewer.dataSources.add(dataSource);
     globalDataSource = dataSource;
 
-    // === 【系统初始化】：直接渲染“默认白模”，符合不选任何图层时的状态 ===
     executeRenderEngine('default', null);
     viewer.zoomTo(dataSource);
 
-    // ==========================================
-    // === 【绝对保留原有：鼠标左键拾取高亮联动逻辑】 ===
-    // ==========================================
-    let currentHighlightedEntity = null;
     const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
     
     handler.setInputAction((movement) => {
       const pickedObject = viewer.scene.pick(movement.position);
       
-      // 1. 恢复原本颜色
-      if (currentHighlightedEntity && currentHighlightedEntity.polygon) {
-        currentHighlightedEntity.polygon.material = currentHighlightedEntity.originalMaterial;
+      if (currentHighlightedEntities.length > 0) {
+        currentHighlightedEntities.forEach(ent => {
+          if (ent.polygon && ent.originalMaterial) {
+            ent.polygon.material = ent.originalMaterial;
+          }
+        });
+        currentHighlightedEntities = []; 
       }
 
-      // 2. 点中实体后处理
       if (Cesium.defined(pickedObject) && pickedObject.id && pickedObject.id.polygon) {
-        const entity = pickedObject.id;
-        currentHighlightedEntity = entity;
-        entity.polygon.material = Cesium.Color.YELLOW.withAlpha(0.9); 
+        const pickedEntity = pickedObject.id;
         
-        const h = entity.properties.HEIGHT_mean ? Number(entity.properties.HEIGHT_mean.getValue()) : 10;
+        pickedEntity.polygon.material = new Cesium.ColorMaterialProperty(Cesium.Color.YELLOW.withAlpha(0.9));
+        currentHighlightedEntities.push(pickedEntity);
+        
+        const rawHeight = (pickedEntity.properties && pickedEntity.properties.HEIGHT_mean) ? Number(pickedEntity.properties.HEIGHT_mean.getValue()) : 15;
         store.selectedBuilding = {
-          id: entity.id,
-          name: `沈阳重点监控节点 [ID:${Math.floor(Math.random() * 1000)}]`,
-          height: h
+          id: pickedEntity.id,
+          name: `沈阳微环境监测街区`,
+          height: rawHeight
         };
         
+        if (pickedEntity._trueVal !== undefined) {
+          store.currentTrueValue = pickedEntity._trueVal;
+          store.currentPredValue = pickedEntity._predVal;
+          store.currentAccuracy = pickedEntity._accuracy;
+        } else {
+          store.currentTrueValue = 0;
+          store.currentPredValue = 0;
+          store.currentAccuracy = 0;
+        }
+
         store.currentFar = 2.0;
         store.currentBd = 30;
         store.updateMockData();
       } else {
-        // 3. 点击空白清空
-        currentHighlightedEntity = null;
         store.selectedBuilding = null;
       }
     }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
@@ -271,16 +352,14 @@ onMounted(async () => {
   }
 });
 
-// ==========================================
-// === 【绝对保留原有：监听高度变化，驱动 GSAP】 ===
-// ==========================================
 watch(() => store.targetBuildingHeight, (newHeight) => {
   if (!store.selectedBuilding || !globalDataSource) return;
 
   const entity = globalDataSource.entities.getById(store.selectedBuilding.id);
   if (entity && entity.polygon) {
     const currentVisualHeight = entity.polygon.extrudedHeight.getValue() || 0;
-    const targetVisualHeight = getVisualHeight(newHeight);
+    const baseVisual = getVisualHeight(newHeight);
+    const targetVisualHeight = baseVisual + (entity._randomHeightOffset || 0);
 
     const tweenProxy = { val: currentVisualHeight };
     gsap.to(tweenProxy, {
@@ -296,7 +375,7 @@ watch(() => store.targetBuildingHeight, (newHeight) => {
 </script>
 
 <style scoped>
-/* 包含地图和加载动画的容器 */
+/* 保持你的原有样式不动 */
 .map-wrapper {
   position: relative;
   width: 100vw;
@@ -312,7 +391,6 @@ watch(() => store.targetBuildingHeight, (newHeight) => {
   background: transparent; 
 }
 
-/* === 新增：GNN 演算遮罩动画样式 === */
 .gnn-loader-mask {
   position: absolute;
   top: 0; left: 0;

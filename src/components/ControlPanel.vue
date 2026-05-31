@@ -33,13 +33,15 @@ import { useSimulationStore } from '../store/simulation'
 const store = useSimulationStore()
 
 // 类似 ArcGIS 的图层目录，首项加入了“全不选”的兜底状态
+// 在 <script setup> 内部找到 layers 数组并替换为：
 const layers = [
   { id: 'default', name: '🚫 关闭图层 (默认白模)' },
   { id: 'overall', name: '🌐 1. 综合环境评分' },
   { id: 'carbon', name: '🏭 2. 碳排放热力图' },
   { id: 'pm25', name: '🌫️ 3. PM2.5 分布图' },
   { id: 'temperature', name: '🌡️ 4. 城市温度场' },
-  { id: 'wind', name: '🎐 5. 风向流线场' }
+  { id: 'wind', name: '🎐 5. 风向流线场' },
+  { id: 'validation', name: '🎯 6. 大模型精度验证' } // === 新增图层 ===
 ]
 </script>
 
