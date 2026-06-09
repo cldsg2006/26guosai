@@ -17,10 +17,12 @@ export const useSimulationStore = defineStore('simulation', {
     isCalculating: false,    
     calcProgress: 0,
     
-    // === 新增：大模型精度验证专用状态 ===
-    currentTrueValue: 0,    // 真实碳排放值
-    currentPredValue: 0,    // 模型预测值
-    currentAccuracy: 0      // 模型准确率 (%)
+    currentTrueValue: 0,    
+    currentPredValue: 0,    
+    currentAccuracy: 0,
+
+    // === 新增：答辩录制专用开关 ===
+    show3DTiles: true 
   }),
   actions: {
     updateMockData() {
