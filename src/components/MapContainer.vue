@@ -21,8 +21,9 @@
 <script setup>
 import { onMounted, onUnmounted, watch } from 'vue';
 import * as Cesium from 'cesium';
-import gsap from 'gsap'; 
-import 'cesium/Build/Cesium/Widgets/widgets.css'; 
+import gsap from 'gsap';
+import { ElMessage } from 'element-plus';
+import 'cesium/Build/Cesium/Widgets/widgets.css';
 import { useSimulationStore } from '../store/simulation';
 
 import trueDataJson from '../assets/true_by_uid.json';
@@ -233,9 +234,16 @@ onMounted(async () => {
   });
 
   try {
+    // === 前置网络嗅探：防止 404 静默失败 ===
+    const checkRes = await fetch('/buildings_3dtiles/tileset.json');
+    if (!checkRes.ok) {
+      throw new Error(`网络请求失败 HTTP ${checkRes.status}：请检查 public/buildings_3dtiles 目录下是否真实存在该文件！`);
+    }
+
     globalTileset = await Cesium.Cesium3DTileset.fromUrl('/buildings_3dtiles/tileset.json', {
-      maximumScreenSpaceError: 16, 
-      dynamicScreenSpaceError: true
+      maximumScreenSpaceError: 16,
+      skipLevelOfDetail: true,
+      preferLeaves: true
     });
     
     globalTileset.show = store.show3DTiles; // 初始化时读取 Pinia 状态
@@ -290,7 +298,13 @@ onMounted(async () => {
     }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
 
   } catch (e) {
-    console.error("3D Tiles 加载失败", e);
+    const errorMsg = e.message || e.toString();
+    ElMessage.error({
+      message: '🚨 3D Tiles 致命错误: ' + errorMsg,
+      duration: 0,            // 永久显示直到手动关闭
+      showClose: true
+    });
+    console.error("详细堆栈:", e.stack);
   }
 });
 
