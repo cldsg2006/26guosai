@@ -242,8 +242,8 @@ onMounted(async () => {
 
     globalTileset = await Cesium.Cesium3DTileset.fromUrl('/buildings_3dtiles/tileset.json', {
       maximumScreenSpaceError: 16,
-      skipLevelOfDetail: true,
-      preferLeaves: true
+      cullWithChildrenBounds: false, // 防止隐式瓦片包围盒裁剪误判导致闪烁或报错
+      debugShowBoundingVolume: false // 确保调试框关闭
     });
     
     globalTileset.show = store.show3DTiles; // 初始化时读取 Pinia 状态
