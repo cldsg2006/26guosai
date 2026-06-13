@@ -59,6 +59,10 @@ const colorSchemes = {
 
 const loadedTiles = new Set();
 
+// === O(1) 高亮缓存：仅追踪被点击的单体建筑，彻底消灭全量遍历 ===
+let lastPickedFeature = null;
+let lastPickedOriginalColor = null;
+
 const applyColorsToTile = (tile) => {
   const content = tile.content;
   if (!content || content.featuresLength === 0) return;
@@ -258,19 +262,34 @@ onMounted(async () => {
     clickHandler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
     clickHandler.setInputAction((movement) => {
       const pickedFeature = viewer.scene.pick(movement.position);
-      
+
       if (!Cesium.defined(pickedFeature) || !(pickedFeature instanceof Cesium.Cesium3DTileFeature)) {
+        // 点击空白：恢复上一个高亮建筑的原始颜色
+        if (lastPickedFeature && lastPickedOriginalColor) {
+          lastPickedFeature.color = lastPickedOriginalColor;
+        }
+        lastPickedFeature = null;
+        lastPickedOriginalColor = null;
         renderState.highlightedBlockId = null;
         store.selectedBuilding = null;
-        refreshAllLoadedTiles();
         return;
       }
 
       const uid = pickedFeature.getProperty('UID') ?? pickedFeature.getProperty('uid');
       const blockId = pickedFeature.getProperty('FID_shenya') ?? pickedFeature.getProperty('block_id') ?? uid;
 
+      // === O(1) 极速高亮：只操作两个 feature 对象的 color 属性 ===
+      // 1. 恢复上一个被点击建筑的颜色
+      if (lastPickedFeature && lastPickedOriginalColor) {
+        lastPickedFeature.color = lastPickedOriginalColor;
+      }
+      // 2. 注册新目标，并备份其当前颜色
+      lastPickedFeature = pickedFeature;
+      lastPickedOriginalColor = pickedFeature.color.clone();
+      // 3. 单独为新目标上高亮色
+      pickedFeature.color = Cesium.Color.fromCssColorString('#00f3ff').withAlpha(renderState.gsapAlpha);
+
       renderState.highlightedBlockId = blockId;
-      refreshAllLoadedTiles();
 
       const rawHeight = pickedFeature.getProperty('HEIGHT') || 50;
       store.selectedBuilding = {
@@ -278,12 +297,12 @@ onMounted(async () => {
         name: '目标建筑',
         height: Number(rawHeight)
       };
-      
+
       const trueArray = trueDataJson.default || trueDataJson;
       const predArray = predDataJson.default || predDataJson;
       const tItem = trueArray.find(item => String(item.UID) === String(uid)) || trueArray[0];
       const pItem = predArray.find(item => String(item.UID) === String(uid)) || predArray[0];
-      
+
       if (tItem && pItem) {
         store.currentTrueValue = tItem.value;
         store.currentPredValue = pItem.value;
@@ -322,22 +341,23 @@ onUnmounted(() => {
 });
 
 watch(() => store.targetBuildingHeight, () => {
-  if (!store.selectedBuilding || renderState.highlightedBlockId === null) return;
+  if (!store.selectedBuilding || renderState.highlightedBlockId === null || !lastPickedFeature) return;
 
   const tweenProxy = { alpha: 0.9 };
   gsap.to(tweenProxy, {
-    alpha: 0.2, 
+    alpha: 0.2,
     duration: 0.4,
-    yoyo: true, 
-    repeat: 3,  
+    yoyo: true,
+    repeat: 3,
     ease: "power2.inOut",
     onUpdate: () => {
       renderState.gsapAlpha = tweenProxy.alpha;
-      refreshAllLoadedTiles();
+      // === O(1) 极速脉动：仅修改被点中建筑的 alpha 值 ===
+      lastPickedFeature.color = Cesium.Color.fromCssColorString('#00f3ff').withAlpha(tweenProxy.alpha);
     },
     onComplete: () => {
       renderState.gsapAlpha = 0.9;
-      refreshAllLoadedTiles();
+      lastPickedFeature.color = Cesium.Color.fromCssColorString('#00f3ff').withAlpha(0.9);
     }
   });
 });
