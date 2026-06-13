@@ -13,26 +13,6 @@
       <main class="dashboard-main">
         <aside class="side-panel">
           <ControlPanel />
-
-          <div class="tech-box">
-            <div class="box-title">建筑形态模拟</div>
-            <div class="box-content" v-if="!store.selectedBuilding">
-              <div style="color: #a0cfff; text-align: center; padding: 20px 0; border: 1px dashed rgba(0, 243, 255, 0.5); border-radius: 4px;">
-                👉 请在右侧 3D 场景中点击拾取目标建筑
-              </div>
-            </div>
-            
-            <div class="box-content column-layout" v-else>
-              <div style="margin-bottom: 15px; padding: 10px; background: rgba(0, 243, 255, 0.1); border-radius: 4px;">
-                <span style="color: #00f3ff; font-weight: bold; font-size: 14px;">当前目标: {{ store.selectedBuilding.name }}</span><br/>
-                <span style="color: #a0cfff; font-size: 12px;">原始基底高度: {{ store.selectedBuilding.height.toFixed(1) }}米</span>
-              </div>
-              <span class="label">调整容积率 (FAR: {{ store.currentFar.toFixed(2) }})</span>
-              <el-slider v-model="store.currentFar" :min="1.0" :max="8.0" :step="0.1" @input="store.updateMockData" />
-              <span class="label" style="margin-top: 15px;">调整建筑密度 (BD: {{ store.currentBd }}%)</span>
-              <el-slider v-model="store.currentBd" :min="20" :max="60" :step="1" @input="store.updateMockData" />
-            </div>
-          </div>
         </aside>
 
         <aside class="side-panel">
@@ -62,8 +42,8 @@
           </div>
 
           <div class="tech-box">
-            <div class="box-title" style="margin-bottom: 5px;">GNN 算法精度实时验证</div>
-            <div class="box-content" style="height: 150px;">
+            <div class="box-title" style="margin-bottom: 5px;">多模态 CMGNN 算法优势对比</div>
+            <div class="box-content" style="height: 180px;">
               <ValidationChart />
             </div>
           </div>
@@ -159,14 +139,20 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { ref, onMounted } from 'vue'
 import MapContainer from './components/MapContainer.vue'
 import RadarChart from './components/RadarChart.vue'
-import ControlPanel from './components/ControlPanel.vue' 
+import ControlPanel from './components/ControlPanel.vue'
 import ValidationChart from './components/ValidationChart.vue'
 import { useSimulationStore } from './store/simulation'
+import { createTrainingWebSocket } from './api/bigMap/modelPredict'
 
 const store = useSimulationStore()
+
+// 组件挂载后第一时间拉取 CMGNN 后端模型数据
+onMounted(() => {
+  store.fetchBackendData()
+})
 
 // ==========================================
 // === 新增：答辩演示 Mock 状态机代码 ===
@@ -174,7 +160,6 @@ const store = useSimulationStore()
 const demoStep = ref(0);
 const isUploading = ref(false);
 const trainingText = ref('');
-let trainingInterval = null;
 
 // 1. 触发演示（双击大标题）
 const startDemoFlow = () => {
@@ -192,28 +177,57 @@ const handleUpload = () => {
   }, 1200);
 };
 
-// 3. 启动 GNN 动画
+// 3. 启动 GNN 训练 — 通过 WebSocket 接收真实后端训练日志流
 const startTraining = () => {
   demoStep.value = 3;
-  const texts = [
-    "正在解析建筑空间特征拓扑结构...", 
-    "提取图神经网络 (GNN) 核心特征权重...", 
-    "融合微环境多模态耦合变量...", 
-    "计算残差并进行反向传播寻优..."
-  ];
-  let idx = 0;
-  trainingText.value = texts[idx];
-  
-  trainingInterval = setInterval(() => {
-    idx++;
-    if(idx < texts.length) trainingText.value = texts[idx];
-  }, 1000); 
+  trainingText.value = '正在建立与 CMGNN 训练中枢的连接...';
 
-  // 4.5 秒后完成
-  setTimeout(() => {
-    clearInterval(trainingInterval);
+  const ws = createTrainingWebSocket('replay');
+
+  // 兜底防护：6 秒后无论如何推进到完成态
+  const fallbackTimer = setTimeout(() => {
+    if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+      ws.close();
+    }
     demoStep.value = 4;
-  }, 4500);
+  }, 6000);
+
+  ws.onmessage = (event) => {
+    try {
+      const msg = JSON.parse(event.data);
+      // 提取后端推送的训练日志/状态文本
+      const logText = msg.message || msg.log || msg.status_text || '';
+      if (logText) {
+        trainingText.value = logText;
+      }
+
+      // 检测训练完成信号
+      const isDone =
+        msg.status === 'done' ||
+        msg.progress === 100 ||
+        msg.event === 'training_complete';
+
+      if (isDone) {
+        clearTimeout(fallbackTimer);
+        ws.close();
+        demoStep.value = 4;
+      }
+    } catch (e) {
+      // 非 JSON 消息则以纯文本展示
+      if (typeof event.data === 'string') {
+        trainingText.value = event.data;
+      }
+    }
+  };
+
+  ws.onerror = () => {
+    // 连接异常时沿用兜底定时器，不阻断演示流程
+    console.warn('[答辩演示] WebSocket 连接异常，将使用兜底超时推进');
+  };
+
+  ws.onclose = () => {
+    console.log('[答辩演示] WebSocket 训练流已断开');
+  };
 };
 
 // 4. 完美复原

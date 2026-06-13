@@ -25,6 +25,27 @@
       </div>
     </div>
   </div>
+
+  <!-- 建筑形态模拟：FAR + BD 滑块推演（从 App.vue 解耦迁移至此，作为独立兄弟节点） -->
+  <div class="tech-box">
+    <div class="box-title">建筑形态模拟</div>
+    <div class="box-content" v-if="!store.selectedBuilding">
+      <div style="color: #a0cfff; text-align: center; padding: 20px 0; border: 1px dashed rgba(0, 243, 255, 0.5); border-radius: 4px;">
+        👉 请在右侧 3D 场景中点击拾取目标建筑
+      </div>
+    </div>
+
+    <div class="box-content column-layout" v-else>
+      <div style="margin-bottom: 15px; padding: 10px; background: rgba(0, 243, 255, 0.1); border-radius: 4px;">
+        <span style="color: #00f3ff; font-weight: bold; font-size: 14px;">当前目标: {{ store.selectedBuilding.name }}</span><br/>
+        <span style="color: #a0cfff; font-size: 12px;">原始基底高度: {{ store.selectedBuilding.height.toFixed(1) }}米</span>
+      </div>
+      <span class="label">调整容积率 (FAR: {{ store.currentFar.toFixed(2) }})</span>
+      <el-slider v-model="store.currentFar" :min="1.0" :max="8.0" :step="0.1" @change="store.runScenarioPrediction" />
+      <span class="label" style="margin-top: 15px;">调整建筑密度 (BD: {{ store.currentBd }}%)</span>
+      <el-slider v-model="store.currentBd" :min="20" :max="60" :step="1" @change="store.runScenarioPrediction" />
+    </div>
+  </div>
 </template>
 
 <script setup>
@@ -154,5 +175,10 @@ const layers = [
   0% { box-shadow: 0 0 0 0 rgba(0, 243, 255, 0.6); }
   70% { box-shadow: 0 0 0 8px rgba(0, 243, 255, 0); }
   100% { box-shadow: 0 0 0 0 rgba(0, 243, 255, 0); }
+}
+
+/* 建筑形态模拟模块与上方图层面板的间距（兄弟节点关系） */
+.tech-box {
+  margin-top: 10px;
 }
 </style>

@@ -19,18 +19,19 @@
 </template>
 
 <script setup>
-import { onMounted, watch } from 'vue';
+import { onMounted, onUnmounted, watch } from 'vue';
 import * as Cesium from 'cesium';
 import gsap from 'gsap'; 
 import 'cesium/Build/Cesium/Widgets/widgets.css'; 
 import { useSimulationStore } from '../store/simulation';
 
-import carbonData from '../assets/carbon_data_for_frontend.json';
-import trueDataJson from '../assets/true_by_uid.json'; 
-import predDataJson from '../assets/pred_by_uid.json'; 
+import trueDataJson from '../assets/true_by_uid.json';
+import predDataJson from '../assets/pred_by_uid.json';
+import { getCarbonPredictions, getTemperaturePredictions, getWindPredictions } from '../api/bigMap/modelPredict';
 
 let globalTileset = null;
 let viewer = null;
+let clickHandler = null;
 const store = useSimulationStore();
 
 const renderState = {
@@ -80,7 +81,7 @@ const applyFeatureStyle = (feature) => {
   }
 
   if (renderState.highlightedBlockId !== null && String(blockId) === String(renderState.highlightedBlockId)) {
-    baseColorStr = '#FFFF00'; 
+    baseColorStr = '#00f3ff';
     alpha = renderState.gsapAlpha; 
   }
 
@@ -141,7 +142,7 @@ watch(() => store.currentLayer, async (newLayer) => {
 
   store.isCalculating = true;
   store.calcProgress = 0;
-  
+
   const interval = setInterval(() => {
     store.calcProgress += Math.floor(Math.random() * 15) + 5;
     if (store.calcProgress > 95) store.calcProgress = 95;
@@ -150,23 +151,29 @@ watch(() => store.currentLayer, async (newLayer) => {
   let layerData;
   try {
     if (newLayer === 'validation') {
-      layerData = null; 
+      // 保留本地 true/pred JSON（暂未提供全量对比 API）
+      layerData = null;
     } else if (newLayer === 'carbon') {
-      layerData = carbonData.default || carbonData; 
+      layerData = await getCarbonPredictions();
+    } else if (newLayer === 'temperature') {
+      layerData = await getTemperaturePredictions();
+    } else if (newLayer === 'wind') {
+      layerData = await getWindPredictions();
     } else {
-      const module = await import(`../assets/${newLayer}_data_for_frontend.json`);
-      layerData = module.default || module;
+      // 未知图层降级为空数据
+      layerData = [];
     }
   } catch (err) {
-    layerData = []; 
+    console.error(`[数据加载失败] 图层 ${newLayer} 请求后端 API 异常:`, err);
+    layerData = [];
   }
 
   setTimeout(() => {
     clearInterval(interval);
     store.calcProgress = 100;
     setTimeout(() => {
-      store.isCalculating = false; 
-      executeRenderEngine(newLayer, layerData); 
+      store.isCalculating = false;
+      executeRenderEngine(newLayer, layerData);
     }, 300);
   }, 1600);
 });
@@ -235,8 +242,8 @@ onMounted(async () => {
     executeRenderEngine('default', null);
     viewer.zoomTo(globalTileset);
 
-    const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
-    handler.setInputAction((movement) => {
+    clickHandler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
+    clickHandler.setInputAction((movement) => {
       const pickedFeature = viewer.scene.pick(movement.position);
       
       if (!Cesium.defined(pickedFeature) || !(pickedFeature instanceof Cesium.Cesium3DTileFeature)) {
@@ -252,10 +259,10 @@ onMounted(async () => {
       renderState.highlightedBlockId = blockId;
       refreshAllLoadedFeatures(); 
 
-      const rawHeight = pickedFeature.getProperty('HEIGHT_mean') ?? 15;
+      const rawHeight = pickedFeature.getProperty('HEIGHT') || 50;
       store.selectedBuilding = {
-        id: uid, 
-        name: `沈阳微环境监测街区 [UID:${uid}]`,
+        id: uid,
+        name: '目标建筑',
         height: Number(rawHeight)
       };
       
@@ -280,6 +287,19 @@ onMounted(async () => {
   } catch (e) {
     console.error("3D Tiles 加载失败", e);
   }
+});
+
+// === 生命周期销毁：释放 Cesium 资源，防止内存泄漏 ===
+onUnmounted(() => {
+  if (clickHandler) {
+    clickHandler.destroy();
+    clickHandler = null;
+  }
+  if (viewer) {
+    viewer.destroy();
+    viewer = null;
+  }
+  globalTileset = null;
 });
 
 watch(() => store.targetBuildingHeight, () => {
