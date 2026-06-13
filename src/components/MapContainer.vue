@@ -53,67 +53,61 @@ const colorSchemes = {
   wind: ['#e0f7fa', '#80deea', '#00bcd4', '#006064']
 };
 
-// ==================== GPU 声明式渲染引擎 ====================
-// 将 UID 按色块分桶，拼接为 Cesium3DTileStyle 条件表达式
-// 彻底消除 CPU 主线程逐特征 for 循环，将上色工作下放至 GPU 着色器管线
+// ==================== 流式染色引擎 + 瓦片缓存池 ====================
+// 放弃 Cesium3DTileStyle 巨型条件字符串方案（导致 GPU 着色器编译假死）
+// 改用 Set 缓存活跃瓦片 + 按需逐 tile 遍历，仅在必要时重染
 
-const buildUidCondition = (uidList) => {
-  return uidList.map(uid => `\${UID} === '${uid}'`).join(' || ');
-};
+const loadedTiles = new Set();
 
-const buildStyle = () => {
-  const conditions = [];
+const applyColorsToTile = (tile) => {
+  const content = tile.content;
+  if (!content || content.featuresLength === 0) return;
+
+  const hid = renderState.highlightedBlockId;
   const lid = renderState.layerId;
+  const colors = colorSchemes[lid] || colorSchemes['overall'];
 
-  // --- 第一优先级：选中建筑高亮 ---
-  if (renderState.highlightedBlockId !== null) {
-    const hid = renderState.highlightedBlockId;
-    conditions.push([
-      `\${UID} === '${hid}' || \${FID_shenya} === '${hid}'`,
-      `color('#00f3ff', ${renderState.gsapAlpha})`
-    ]);
-  }
+  for (let i = 0; i < content.featuresLength; i++) {
+    const feature = content.getFeature(i);
+    const uid = feature.getProperty('UID') ?? feature.getProperty('uid');
+    const blockId = feature.getProperty('FID_shenya') ?? feature.getProperty('block_id') ?? uid;
 
-  // --- 第二优先级：业务图层热力渲染（按色块分桶） ---
-  if (lid === 'validation') {
-    const low = [], mid = [], high = [];
-    for (const [uid, trueVal] of renderState.trueMap) {
-      const predVal = renderState.predMap.get(uid);
-      if (predVal === undefined) continue;
-      const error = Math.abs(trueVal - predVal);
-      if (error < 5) low.push(uid);
-      else if (error <= 15) mid.push(uid);
-      else high.push(uid);
+    let baseColorStr = '#00f3ff';
+    let alpha = 0.3;
+
+    // --- 第一优先级：选中建筑高亮 ---
+    if (hid !== null && String(blockId) === String(hid)) {
+      baseColorStr = '#00f3ff';
+      alpha = renderState.gsapAlpha;
     }
-    if (low.length)  conditions.push([buildUidCondition(low),  "color('#00fa9a', 0.85)"]);
-    if (mid.length)  conditions.push([buildUidCondition(mid),  "color('#ffeb3b', 0.85)"]);
-    if (high.length) conditions.push([buildUidCondition(high), "color('#ff4d4f', 0.85)"]);
-  } else if (lid !== 'default' && renderState.valueMap.size > 0) {
-    const colors = colorSchemes[lid] || colorSchemes['overall'];
-    const buckets = [[], [], [], []];       // [ <q25, q25-q50, q50-q75, >=q75 ]
-    for (const [uid, val] of renderState.valueMap) {
-      if (val >= renderState.q75)      buckets[3].push(uid);
-      else if (val >= renderState.q50) buckets[2].push(uid);
-      else if (val >= renderState.q25) buckets[1].push(uid);
-      else                             buckets[0].push(uid);
-    }
-    const alphas = [0.7, 0.75, 0.8, 0.85];
-    for (let i = 0; i < 4; i++) {
-      if (buckets[i].length) {
-        conditions.push([buildUidCondition(buckets[i]), `color('${colors[i]}', ${alphas[i]})`]);
+    // --- 第二优先级：业务图层热力渲染 ---
+    else if (lid === 'validation') {
+      const trueVal = renderState.trueMap.get(String(uid));
+      const predVal = renderState.predMap.get(String(uid));
+      if (trueVal !== undefined && predVal !== undefined) {
+        const error = Math.abs(trueVal - predVal);
+        if (error < 5)        { baseColorStr = '#00fa9a'; }
+        else if (error <= 15) { baseColorStr = '#ffeb3b'; }
+        else                  { baseColorStr = '#ff4d4f'; }
+        alpha = 0.85;
+      }
+    } else if (lid !== 'default') {
+      const val = renderState.valueMap.get(String(uid));
+      if (val !== undefined) {
+        if (val >= renderState.q75)           { baseColorStr = colors[3]; alpha = 0.85; }
+        else if (val >= renderState.q50)      { baseColorStr = colors[2]; alpha = 0.8;  }
+        else if (val >= renderState.q25)      { baseColorStr = colors[1]; alpha = 0.75; }
+        else                                  { baseColorStr = colors[0]; alpha = 0.7;  }
       }
     }
+
+    feature.color = Cesium.Color.fromCssColorString(baseColorStr).withAlpha(alpha);
   }
-
-  // --- 兜底：默认暗青色白模 ---
-  conditions.push("color('#00f3ff', 0.3)");
-
-  return new Cesium.Cesium3DTileStyle({ color: { conditions } });
 };
 
-const applyStyle = () => {
+const refreshAllLoadedTiles = () => {
   if (!globalTileset) return;
-  globalTileset.style = buildStyle();
+  loadedTiles.forEach(tile => applyColorsToTile(tile));
 };
 
 const executeRenderEngine = (layerId, data) => {
@@ -141,7 +135,7 @@ const executeRenderEngine = (layerId, data) => {
     renderState.q75 = localValues[Math.floor(localValues.length * 0.75)] || 0;
   }
   
-  applyStyle();
+  refreshAllLoadedTiles();
 };
 
 watch(() => store.currentLayer, async (newLayer) => {
@@ -249,8 +243,14 @@ onMounted(async () => {
     globalTileset.show = store.show3DTiles; // 初始化时读取 Pinia 状态
     viewer.scene.primitives.add(globalTileset);
 
-    // GPU 声明式：由 Cesium3DTileStyle 在 GPU 管线中自动处理所有 tile 着色
-    // 无需 tileLoad 事件，Cesium 内部会在 tile 加载后自动应用 globalTileset.style
+    // === 流式染色生命周期：追踪活跃瓦片，仅在视野内逐 tile 染色 ===
+    globalTileset.tileLoad.addEventListener((tile) => {
+      loadedTiles.add(tile);
+      applyColorsToTile(tile);
+    });
+    globalTileset.tileUnload.addEventListener((tile) => {
+      loadedTiles.delete(tile);
+    });
 
     executeRenderEngine('default', null);
     viewer.zoomTo(globalTileset);
@@ -262,7 +262,7 @@ onMounted(async () => {
       if (!Cesium.defined(pickedFeature) || !(pickedFeature instanceof Cesium.Cesium3DTileFeature)) {
         renderState.highlightedBlockId = null;
         store.selectedBuilding = null;
-        applyStyle();
+        refreshAllLoadedTiles();
         return;
       }
 
@@ -270,7 +270,7 @@ onMounted(async () => {
       const blockId = pickedFeature.getProperty('FID_shenya') ?? pickedFeature.getProperty('block_id') ?? uid;
 
       renderState.highlightedBlockId = blockId;
-      applyStyle();
+      refreshAllLoadedTiles();
 
       const rawHeight = pickedFeature.getProperty('HEIGHT') || 50;
       store.selectedBuilding = {
@@ -333,11 +333,11 @@ watch(() => store.targetBuildingHeight, () => {
     ease: "power2.inOut",
     onUpdate: () => {
       renderState.gsapAlpha = tweenProxy.alpha;
-      applyStyle();
+      refreshAllLoadedTiles();
     },
     onComplete: () => {
       renderState.gsapAlpha = 0.9;
-      applyStyle();
+      refreshAllLoadedTiles();
     }
   });
 });
