@@ -6,7 +6,7 @@
 
     <div class="ui-layer">
       <header class="dashboard-header">
-        <h1 class="glow-title" @dblclick="startDemoFlow" style="cursor: crosshair;" title="双击进入答辩模式">智绘沈城：建筑微环境三维动态模拟大屏</h1>
+        <h1 class="glow-title" @dblclick="startDemoFlow" style="cursor: crosshair;" title="双击进入答辩模式">智绘沈城：街区微环境三维动态模拟大屏</h1>
         <div class="header-decoration"></div>
       </header>
 
