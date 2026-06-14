@@ -52,7 +52,7 @@ export default defineConfig({
 
     <div class="ui-layer">
       <header class="dashboard-header">
-        <h1 class="glow-title" @dblclick="startDemoFlow" style="cursor: crosshair;" title="双击进入答辩模式">智绘沈城：建筑微环境三维动态模拟大屏</h1>
+        <h1 class="glow-title" @dblclick="startDemoFlow" style="cursor: crosshair;" title="双击进入答辩模式">智绘沈城：街区微环境三维动态模拟大屏</h1>
         <div class="header-decoration"></div>
       </header>
 
@@ -191,6 +191,7 @@ import RadarChart from './components/RadarChart.vue'
 import ControlPanel from './components/ControlPanel.vue'
 import ValidationChart from './components/ValidationChart.vue'
 import { useSimulationStore } from './store/simulation'
+import { createTrainingWebSocket } from './api/bigMap/modelPredict'
 
 const store = useSimulationStore()
 
@@ -205,7 +206,6 @@ onMounted(() => {
 const demoStep = ref(0);
 const isUploading = ref(false);
 const trainingText = ref('');
-let trainingInterval = null;
 
 // 1. 触发演示（双击大标题）
 const startDemoFlow = () => {
@@ -223,28 +223,57 @@ const handleUpload = () => {
   }, 1200);
 };
 
-// 3. 启动 GNN 动画
+// 3. 启动 GNN 训练 — 通过 WebSocket 接收真实后端训练日志流
 const startTraining = () => {
   demoStep.value = 3;
-  const texts = [
-    "正在解析建筑空间特征拓扑结构...", 
-    "提取图神经网络 (GNN) 核心特征权重...", 
-    "融合微环境多模态耦合变量...", 
-    "计算残差并进行反向传播寻优..."
-  ];
-  let idx = 0;
-  trainingText.value = texts[idx];
-  
-  trainingInterval = setInterval(() => {
-    idx++;
-    if(idx < texts.length) trainingText.value = texts[idx];
-  }, 1000); 
+  trainingText.value = '正在建立与 CMGNN 训练中枢的连接...';
 
-  // 4.5 秒后完成
-  setTimeout(() => {
-    clearInterval(trainingInterval);
+  const ws = createTrainingWebSocket('replay');
+
+  // 兜底防护：6 秒后无论如何推进到完成态
+  const fallbackTimer = setTimeout(() => {
+    if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+      ws.close();
+    }
     demoStep.value = 4;
-  }, 4500);
+  }, 6000);
+
+  ws.onmessage = (event) => {
+    try {
+      const msg = JSON.parse(event.data);
+      // 提取后端推送的训练日志/状态文本
+      const logText = msg.message || msg.log || msg.status_text || '';
+      if (logText) {
+        trainingText.value = logText;
+      }
+
+      // 检测训练完成信号
+      const isDone =
+        msg.status === 'done' ||
+        msg.progress === 100 ||
+        msg.event === 'training_complete';
+
+      if (isDone) {
+        clearTimeout(fallbackTimer);
+        ws.close();
+        demoStep.value = 4;
+      }
+    } catch (e) {
+      // 非 JSON 消息则以纯文本展示
+      if (typeof event.data === 'string') {
+        trainingText.value = event.data;
+      }
+    }
+  };
+
+  ws.onerror = () => {
+    // 连接异常时沿用兜底定时器，不阻断演示流程
+    console.warn('[答辩演示] WebSocket 连接异常，将使用兜底超时推进');
+  };
+
+  ws.onclose = () => {
+    console.log('[答辩演示] WebSocket 训练流已断开');
+  };
 };
 
 // 4. 完美复原
@@ -800,13 +829,14 @@ const layers = [
 <script setup>
 import { onMounted, onUnmounted, watch } from 'vue';
 import * as Cesium from 'cesium';
-import gsap from 'gsap'; 
-import 'cesium/Build/Cesium/Widgets/widgets.css'; 
+import gsap from 'gsap';
+import { ElMessage } from 'element-plus';
+import 'cesium/Build/Cesium/Widgets/widgets.css';
 import { useSimulationStore } from '../store/simulation';
 
-import carbonData from '../assets/carbon_data_for_frontend.json';
-import trueDataJson from '../assets/true_by_uid.json'; 
-import predDataJson from '../assets/pred_by_uid.json'; 
+import trueDataJson from '../assets/true_by_uid.json';
+import predDataJson from '../assets/pred_by_uid.json';
+import { getCarbonPredictions, getTemperaturePredictions, getWindPredictions } from '../api/bigMap/modelPredict';
 
 let globalTileset = null;
 let viewer = null;
@@ -831,58 +861,61 @@ const colorSchemes = {
   wind: ['#e0f7fa', '#80deea', '#00bcd4', '#006064']
 };
 
-const applyFeatureStyle = (feature) => {
-  const uid = feature.getProperty('UID') ?? feature.getProperty('uid');
-  const blockId = feature.getProperty('FID_shenya') ?? feature.getProperty('block_id') ?? uid;
-  
-  let baseColorStr = '#00f3ff'; 
-  let alpha = 0.3;
+// ==================== 流式染色引擎 + 瓦片缓存池 ====================
+// 放弃 Cesium3DTileStyle 巨型条件字符串方案（导致 GPU 着色器编译假死）
+// 改用 Set 缓存活跃瓦片 + 按需逐 tile 遍历，仅在必要时重染
 
-  if (renderState.layerId === 'validation') {
-    const trueVal = renderState.trueMap.get(String(uid));
-    const predVal = renderState.predMap.get(String(uid));
-    if (trueVal !== undefined && predVal !== undefined) {
-      const error = Math.abs(trueVal - predVal);
-      if (error < 5) baseColorStr = '#00fa9a';      
-      else if (error <= 15) baseColorStr = '#ffeb3b'; 
-      else baseColorStr = '#ff4d4f';   
-      alpha = 0.85;
+const loadedTiles = new Set();
+
+const applyColorsToTile = (tile) => {
+  const content = tile.content;
+  if (!content || content.featuresLength === 0) return;
+
+  const hid = renderState.highlightedBlockId;
+  const lid = renderState.layerId;
+  const colors = colorSchemes[lid] || colorSchemes['overall'];
+
+  for (let i = 0; i < content.featuresLength; i++) {
+    const feature = content.getFeature(i);
+    const uid = feature.getProperty('UID') ?? feature.getProperty('uid');
+    const blockId = feature.getProperty('FID_shenya') ?? feature.getProperty('block_id') ?? uid;
+
+    let baseColorStr = '#00f3ff';
+    let alpha = 0.3;
+
+    // --- 第一优先级：选中建筑高亮 ---
+    if (hid !== null && String(blockId) === String(hid)) {
+      baseColorStr = '#00f3ff';
+      alpha = renderState.gsapAlpha;
     }
-  } else if (renderState.layerId !== 'default') {
-    const val = renderState.valueMap.get(String(uid));
-    if (val !== undefined) {
-      const colors = colorSchemes[renderState.layerId] || colorSchemes['overall'];
-      if (val >= renderState.q75) { baseColorStr = colors[3]; alpha = 0.85; }
-      else if (val >= renderState.q50) { baseColorStr = colors[2]; alpha = 0.8; }
-      else if (val >= renderState.q25) { baseColorStr = colors[1]; alpha = 0.75; }
-      else { baseColorStr = colors[0]; alpha = 0.7; }
-    }
-  }
-
-  if (renderState.highlightedBlockId !== null && String(blockId) === String(renderState.highlightedBlockId)) {
-    baseColorStr = '#00f3ff';
-    alpha = renderState.gsapAlpha; 
-  }
-
-  feature.color = Cesium.Color.fromCssColorString(baseColorStr).withAlpha(alpha);
-};
-
-const refreshAllLoadedFeatures = () => {
-  if (!globalTileset) return;
-  const stack = [globalTileset.root];
-  while (stack.length > 0) {
-    const tile = stack.pop();
-    if (!tile) continue;
-    const content = tile.content;
-    if (content && content.featuresLength > 0) {
-      for (let i = 0; i < content.featuresLength; i++) {
-        applyFeatureStyle(content.getFeature(i));
+    // --- 第二优先级：业务图层热力渲染 ---
+    else if (lid === 'validation') {
+      const trueVal = renderState.trueMap.get(String(uid));
+      const predVal = renderState.predMap.get(String(uid));
+      if (trueVal !== undefined && predVal !== undefined) {
+        const error = Math.abs(trueVal - predVal);
+        if (error < 5)        { baseColorStr = '#00fa9a'; }
+        else if (error <= 15) { baseColorStr = '#ffeb3b'; }
+        else                  { baseColorStr = '#ff4d4f'; }
+        alpha = 0.85;
+      }
+    } else if (lid !== 'default') {
+      const val = renderState.valueMap.get(String(uid));
+      if (val !== undefined) {
+        if (val >= renderState.q75)           { baseColorStr = colors[3]; alpha = 0.85; }
+        else if (val >= renderState.q50)      { baseColorStr = colors[2]; alpha = 0.8;  }
+        else if (val >= renderState.q25)      { baseColorStr = colors[1]; alpha = 0.75; }
+        else                                  { baseColorStr = colors[0]; alpha = 0.7;  }
       }
     }
-    if (tile.children) {
-      for (let i = 0; i < tile.children.length; i++) stack.push(tile.children[i]);
-    }
+
+    feature.color = Cesium.Color.fromCssColorString(baseColorStr).withAlpha(alpha);
   }
+};
+
+const refreshAllLoadedTiles = () => {
+  if (!globalTileset) return;
+  loadedTiles.forEach(tile => applyColorsToTile(tile));
 };
 
 const executeRenderEngine = (layerId, data) => {
@@ -910,7 +943,7 @@ const executeRenderEngine = (layerId, data) => {
     renderState.q75 = localValues[Math.floor(localValues.length * 0.75)] || 0;
   }
   
-  refreshAllLoadedFeatures();
+  refreshAllLoadedTiles();
 };
 
 watch(() => store.currentLayer, async (newLayer) => {
@@ -921,7 +954,7 @@ watch(() => store.currentLayer, async (newLayer) => {
 
   store.isCalculating = true;
   store.calcProgress = 0;
-  
+
   const interval = setInterval(() => {
     store.calcProgress += Math.floor(Math.random() * 15) + 5;
     if (store.calcProgress > 95) store.calcProgress = 95;
@@ -930,23 +963,29 @@ watch(() => store.currentLayer, async (newLayer) => {
   let layerData;
   try {
     if (newLayer === 'validation') {
-      layerData = null; 
+      // 保留本地 true/pred JSON（暂未提供全量对比 API）
+      layerData = null;
     } else if (newLayer === 'carbon') {
-      layerData = carbonData.default || carbonData; 
+      layerData = await getCarbonPredictions();
+    } else if (newLayer === 'temperature') {
+      layerData = await getTemperaturePredictions();
+    } else if (newLayer === 'wind') {
+      layerData = await getWindPredictions();
     } else {
-      const module = await import(`../assets/${newLayer}_data_for_frontend.json`);
-      layerData = module.default || module;
+      // 未知图层降级为空数据
+      layerData = [];
     }
   } catch (err) {
-    layerData = []; 
+    console.error(`[数据加载失败] 图层 ${newLayer} 请求后端 API 异常:`, err);
+    layerData = [];
   }
 
   setTimeout(() => {
     clearInterval(interval);
     store.calcProgress = 100;
     setTimeout(() => {
-      store.isCalculating = false; 
-      executeRenderEngine(newLayer, layerData); 
+      store.isCalculating = false;
+      executeRenderEngine(newLayer, layerData);
     }, 300);
   }, 1600);
 });
@@ -997,19 +1036,28 @@ onMounted(async () => {
   });
 
   try {
+    // === 前置网络嗅探：防止 404 静默失败 ===
+    const checkRes = await fetch('/buildings_3dtiles/tileset.json');
+    if (!checkRes.ok) {
+      throw new Error(`网络请求失败 HTTP ${checkRes.status}：请检查 public/buildings_3dtiles 目录下是否真实存在该文件！`);
+    }
+
     globalTileset = await Cesium.Cesium3DTileset.fromUrl('/buildings_3dtiles/tileset.json', {
-      maximumScreenSpaceError: 16, 
-      dynamicScreenSpaceError: true
+      maximumScreenSpaceError: 16,
+      cullWithChildrenBounds: false, // 防止隐式瓦片包围盒裁剪误判导致闪烁或报错
+      debugShowBoundingVolume: false // 确保调试框关闭
     });
     
     globalTileset.show = store.show3DTiles; // 初始化时读取 Pinia 状态
     viewer.scene.primitives.add(globalTileset);
-    
+
+    // === 流式染色生命周期：追踪活跃瓦片，仅在视野内逐 tile 染色 ===
     globalTileset.tileLoad.addEventListener((tile) => {
-      const content = tile.content;
-      for (let i = 0; i < content.featuresLength; i++) {
-        applyFeatureStyle(content.getFeature(i));
-      }
+      loadedTiles.add(tile);
+      applyColorsToTile(tile);
+    });
+    globalTileset.tileUnload.addEventListener((tile) => {
+      loadedTiles.delete(tile);
     });
 
     executeRenderEngine('default', null);
@@ -1022,15 +1070,15 @@ onMounted(async () => {
       if (!Cesium.defined(pickedFeature) || !(pickedFeature instanceof Cesium.Cesium3DTileFeature)) {
         renderState.highlightedBlockId = null;
         store.selectedBuilding = null;
-        refreshAllLoadedFeatures();
+        refreshAllLoadedTiles();
         return;
       }
 
       const uid = pickedFeature.getProperty('UID') ?? pickedFeature.getProperty('uid');
       const blockId = pickedFeature.getProperty('FID_shenya') ?? pickedFeature.getProperty('block_id') ?? uid;
-      
+
       renderState.highlightedBlockId = blockId;
-      refreshAllLoadedFeatures(); 
+      refreshAllLoadedTiles();
 
       const rawHeight = pickedFeature.getProperty('HEIGHT') || 50;
       store.selectedBuilding = {
@@ -1058,7 +1106,13 @@ onMounted(async () => {
     }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
 
   } catch (e) {
-    console.error("3D Tiles 加载失败", e);
+    const errorMsg = e.message || e.toString();
+    ElMessage.error({
+      message: '🚨 3D Tiles 致命错误: ' + errorMsg,
+      duration: 0,            // 永久显示直到手动关闭
+      showClose: true
+    });
+    console.error("详细堆栈:", e.stack);
   }
 });
 
@@ -1087,11 +1141,11 @@ watch(() => store.targetBuildingHeight, () => {
     ease: "power2.inOut",
     onUpdate: () => {
       renderState.gsapAlpha = tweenProxy.alpha;
-      refreshAllLoadedFeatures(); 
+      refreshAllLoadedTiles();
     },
     onComplete: () => {
       renderState.gsapAlpha = 0.9;
-      refreshAllLoadedFeatures();
+      refreshAllLoadedTiles();
     }
   });
 });
