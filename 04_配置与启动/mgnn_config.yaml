@@ -1,0 +1,34 @@
+# MutilGNN.py 默认训练配置
+
+# 基础训练参数
+batch_size: 16
+num_epochs: 100
+hidden_channels: 64
+learning_rate: 0.001
+weight_decay: 0.0
+
+# 诊断输出
+diag_topk: 10
+trimmed_error_topk: 3
+
+# 输出文件
+model_path: best_model_regression.pth
+result_csv: data/shenyang/shenyang_regression_results.csv
+train_report_csv: data/shenyang/shenyang_training_report.csv
+
+# 损失与图设置
+use_awl: false
+ax_loss_weight: 0.01
+ma_loss_weight: 1.0
+make_street_undirected: true
+make_modal_undirected: false
+
+# 模型选择与早停
+model_select_metric: test_r2_carbon
+early_stop_patience: 20
+early_stop_min_delta: 0.0
+
+# 目标处理
+target_transform: sqrt
+target_processor: none
+target_winsorize_quantile: 0.999

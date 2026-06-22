@@ -1,0 +1,61 @@
+CMGNN环境复现步骤
+==========================
+
+环境文件为项目根目录下的：
+
+env_cmgnn.yml
+
+该环境默认名称为：
+
+cmgnn
+
+
+一、准备工作
+------------
+1. 确认新设备已经安装 Anaconda 或 Miniconda。
+
+2. 如果使用 GPU，确认已经安装 NVIDIA 驱动。
+   一般不需要单独安装完整 CUDA Toolkit，但驱动需要支持 CUDA 11.8 对应的 PyTorch。
+
+3. 建议提前安装 Microsoft Visual C++ 2015-2022 Redistributable x64。
+   Windows 下如果 import torch 出现 fbgemm.dll 相关错误，通常和 VC++ 运行库有关。
+
+
+二、打开 PowerShell 并进入项目目录
+--------------------------------
+打开 PowerShell，进入项目根目录。例如：
+
+cd "E:\CMGNN"
+
+
+三、创建 Conda 环境
+------------------
+在项目根目录执行：
+
+conda env create -f env_cmgnn.yml
+
+创建完成后激活环境：
+
+conda activate cmgnn
+
+
+四、配置 GDAL / PROJ 环境变量
+----------------------------
+如果后续运行 GIS 或 rasterio 相关脚本，建议设置 GDAL_DATA 和 PROJ_LIB。
+
+永久写入当前 Conda 环境：
+
+conda env config vars set GDAL_DATA="$env:CONDA_PREFIX\Library\share\gdal"
+conda env config vars set PROJ_LIB="$env:CONDA_PREFIX\Library\share\proj"
+conda deactivate
+conda activate cmgnn
+
+五、验证环境是否正常
+--------------------
+在项目根目录执行：
+
+python -c "import torch, torchvision, torch_geometric; print('torch=', torch.__version__, 'cuda=', torch.version.cuda); print('torchvision=', torchvision.__version__); print('pyg=', torch_geometric.__version__); print('cuda_available=', torch.cuda.is_available())"
+
+再验证 GIS 包：
+
+python -c "import geopandas, rasterio, shapely, pandas, numpy; print('geopandas=', geopandas.__version__); print('rasterio=', rasterio.__version__); print('shapely=', shapely.__version__); print('pandas=', pandas.__version__); print('numpy=', numpy.__version__)"

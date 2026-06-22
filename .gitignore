@@ -1,0 +1,45 @@
+# 依赖
+node_modules/
+__pycache__/
+*.pyc
+*.pyo
+.pt_cache/
+.ipynb_checkpoints/
+
+# 环境
+.env.local
+*.egg-info/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# 系统
+.DS_Store
+Thumbs.db
+
+# 构建产物
+dist/
+.vite/
+
+# Python 缓存
+*.egg
+
+# Claude AI 助手内部文件
+.claude/
+CLAUDE.md
+project_context_for_ai.md
+skills-lock.json
+
+# AI 生成的临时文档/脚本
+*.pdf
+generate_pdf.py
+gen_pdf.py
+3d_rendering_and_cloud_solutions.md
+云端部署操作指南.md
+性能调优与云端部署白皮书.md
+
+# 与 public/ 重复的原始数据
+沈阳城市三维建筑数据/

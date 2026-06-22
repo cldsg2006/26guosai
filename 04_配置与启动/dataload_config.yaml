@@ -1,0 +1,4 @@
+# dataload.py 默认读取这个配置文件。
+# 0 = 原始标签 carbon_emission
+# 1 = 修正标签 adjusted_carbon_emission
+street_target_column_index: 1

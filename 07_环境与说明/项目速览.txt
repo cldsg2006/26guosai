@@ -1,0 +1,11 @@
+1.查看 CMGNN\docs\多模态图神经网络技术流程.md 理解整体流程。
+
+2.数据解压缩后使用【完成步骤1再看这步】
+
+CMGNN\data\shenyang\POI graph\raw\raw.zip
+
+CMGNN\data\shenyang\Image graph\raw\raw.zip
+
+CMGNN\datasets\poi_data\shapefile\POI.zip
+
+CMGNN\datasets\image_features\features_a\features_a.zip

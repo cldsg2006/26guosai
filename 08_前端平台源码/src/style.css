@@ -1,0 +1,16 @@
+/* src/style.css */
+.dashboard-container {
+  /* 背景彻底改为透明，让底层的 Cesium 星空毫无保留地透出来 */
+  background: transparent; 
+  position: relative;
+}
+
+/* 全局默认样式重置，防止出现意外的滚动条或白边 */
+body, html, #app {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+}
